@@ -3,5 +3,6 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
-  <Project Path="DeviceLink/DeviceLink.vcxproj" />
+  <Project Path="1C_AddIn_Tester/1C_AddIn_Tester.vcxproj" Id="249e882c-7feb-4402-90ce-07e2335f5a83" />
+  <Project Path="DeviceLink/DeviceLink.vcxproj" Id="4c6b01c1-cb7b-4aff-8bd9-ba9f1ddec685" />
 </Solution>
