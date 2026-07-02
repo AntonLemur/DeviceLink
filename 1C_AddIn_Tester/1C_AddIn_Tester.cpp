@@ -7,15 +7,6 @@
 #include "AddInDefBase.h"
 #include "IMemoryManager.h"
 
-#if defined(_WIN32) || defined(_WIN64)
-#include <io.h>
-#include <fcntl.h>
-void setupConsole() {
-    _setmode(_fileno(stdout), _O_U8TEXT);
-    _setmode(_fileno(stdin), _O_U8TEXT);
-}
-#endif
-
 // 1. Имитируем менеджер памяти 1С
 class MockMemoryManager : public IMemoryManager {
 public:
@@ -49,7 +40,7 @@ public:
 
     // Сюда наша компонента будет слать события (например, "Купюра принята")
     virtual bool ADDIN_API ExternalEvent(WCHAR_T* source, WCHAR_T* message, WCHAR_T* data) override {
-        wprintf(L"\n[⚡ ВнешнееСобытие 1С] Источник: %s | Событие: %s | Данные: %s\n", source, message, data);
+        wprintf(L"\n[ВнешнееСобытие 1С] Источник: %s | Событие: %s | Данные: %s\n", source, message, data);
         return true;
     }
 
@@ -104,51 +95,113 @@ int main()
 
         MockConnection* pConn = new MockConnection();
 
-        // Инициализируем компоненту, передавая ей "указатель на 1С"
-        if (pExtension->Init(pConn)) {
-            std::cout << "Компонента успешно инициализирована (Init = true).\n";
+        // 3. ПЕРЕДАЕМ менеджер памяти в ВК (вызывается метод setMemManager вашей библиотеки!)
+        if (pExtension->setMemManager(pConn->GetMemoryManager())) {
+            std::cout << "[Тестер] Менеджер памяти успешно передан в ВК.\n";
 
-            // --- ТУТ БУДУТ НАШИ ТЕСТЫ ВЫЗОВА МЕТОДОВ ДРАЙВЕРА ---
-// 1. Приводим указатель к интерфейсу работы с языком (ILanguageExtenderBase)
-            ILanguageExtenderBase* pLang = (ILanguageExtenderBase*)pExtension;
+            // Инициализируем компоненту, передавая ей "указатель на 1С"
+            if (pExtension->Init(pConn)) {
+                std::cout << "Компонента успешно инициализирована (Init = true).\n";
 
-            // 2. Готовим массив для двух входных параметров
-            tVariant params[2];
+                // --- ТУТ БУДУТ НАШИ ТЕСТЫ ВЫЗОВА МЕТОДОВ ДРАЙВЕРА ---
+                // 1. Приводим указатель к интерфейсу работы с языком (ILanguageExtenderBase)
+                ILanguageExtenderBase* pLang = (ILanguageExtenderBase*)pExtension;
+                long openMethNum = pLang->FindMethod((WCHAR_T*)L"ОткрытьПорт");
+                if (openMethNum != -1) {
+                    std::cout << "Метод 'ОткрытьПорт' найден.\n";
 
-            // --- ПАРАМЕТР 1: Имя порта (строка) ---
-            wchar_t portName[] = L"COM3";
-            params[0].vt = VTYPE_PWSTR;        // Говорим 1С, что внутри строка wchar_t*
-            params[0].pwstrVal = (uint16_t*)portName;     // Записываем указатель на строку
-            params[0].wstrLen = (uint32_t)wcslen(portName); // Указываем длину строки
+                    // 2. Готовим массив для двух входных параметров
+                    tVariant params[2];
 
-            // --- ПАРАМЕТР 2: Скорость (целое число) ---
-            params[1].vt = VTYPE_I4;           // Говорим 1С, что внутри 4-байтовое целое число
-            params[1].lVal = 9600;             // Записываем саму скорость
+                    // --- ПАРАМЕТР 1: Имя порта (строка) ---
+                    wchar_t portName[] = L"COM3";
+                    params[0].vt = VTYPE_PWSTR;        // Говорим 1С, что внутри строка wchar_t*
+                    params[0].pwstrVal = (uint16_t*)portName;     // Записываем указатель на строку
+                    params[0].wstrLen = (uint32_t)wcslen(portName); // Указываем длину строки
 
-            // 3. Готовим переменную для возвращаемого значения (Истина/Ложь от ВК)
-            tVariant retVal;
-            retVal.vt = VTYPE_EMPTY;           // Изначально она пустая
+                    // --- ПАРАМЕТР 2: Скорость (целое число) ---
+                    params[1].vt = VTYPE_I4;           // Говорим 1С, что внутри 4-байтовое целое число
+                    params[1].lVal = 9600;             // Записываем саму скорость
 
-            // 4. Вызываем метод (0 - это индекс метода eMethOpenPort, params - массив, 2 - размер массива)
-            if (pLang->CallAsFunc(0, &retVal, params, 2)) {
-                // Проверяем, что ВК вернула булево значение
-                if (retVal.vt == VTYPE_BOOL) {
-                    std::cout << "[Тестер] Метод выполнен. Результат открытия: "
-                        << (retVal.bVal ? "УСПЕХ" : "ОШИБКА") << "\n";
+                    // 3. Готовим переменную для возвращаемого значения (Истина/Ложь от ВК)
+                    tVariant retVal;
+                    retVal.vt = VTYPE_EMPTY;           // Изначально она пустая
+
+                    // 4. Вызываем метод (openMethNum - это индекс метода eMethOpenPort, params - массив, 2 - размер массива)
+                    if (pLang->CallAsFunc(openMethNum, &retVal, params, 2)) {
+                        // Проверяем, что ВК вернула булево значение
+                        if (retVal.vt == VTYPE_BOOL) {
+                            std::cout << "[Тестер] Метод выполнен. Результат открытия: "
+                                << (retVal.bVal ? "УСПЕХ" : "ОШИБКА") << "\n";
+                        }
+                    }
+                    else {
+                        std::cout << "[Тестер] Ошибка: Метод CallAsFunc вернул false (сбой вызова).\n";
+                    }
                 }
+
+                // Переходим к тесту отправки байт
+                long writeMethNum = pLang->FindMethod((WCHAR_T*)L"ЗаписатьБайты");
+                if (writeMethNum != -1) {
+                    std::cout << "Метод 'ЗаписатьБайты' найден.\n";
+
+                    // Готовим параметр — HEX-строку команды CCNet POLL
+                    wchar_t hexCmd[] = L"02030633DA81";
+
+                    tVariant writeParams[1];
+                    writeParams[0].vt = VTYPE_PWSTR;
+                    writeParams[0].pwstrVal = (uint16_t*)hexCmd;
+                    writeParams[0].wstrLen = (uint32_t)wcslen(hexCmd);
+
+                    tVariant writeRet;
+                    writeRet.vt = VTYPE_EMPTY;
+
+                    // Вызываем метод ВК
+                    if (pLang->CallAsFunc(writeMethNum, &writeRet, writeParams, 1)) {
+                        if (writeRet.vt == VTYPE_BOOL && writeRet.bVal) {
+                            std::cout << "[Тестер] Байты успешно отправлены в порт!\n";
+                        }
+                        else {
+                            std::cout << "[Тестер] Ошибка при отправке байт в порт.\n";
+                        }
+                    }
+                }
+
+                //long readMethNum = pLang->FindMethod((WCHAR_T*)L"ПрочитатьБайты");
+                //if (readMethNum != -1) {
+                //    std::cout << "[Тестер] Ожидание ответа от устройства (5 секунд)...\n";
+                //    std::cout << "-> СЕЙЧАС ОТПРАВЬТЕ ОТВЕТ ИЗ ТЕРМИНАЛА В ПОРТ COM4 <-\n";
+
+                //    // Сделаем простой цикл ожидания ответа (имитируем ручной поллинг)
+                //    for (int i = 0; i < 50; ++i) {
+                //        tVariant readRet;
+                //        readRet.vt = VTYPE_EMPTY;
+
+                //        if (pLang->CallAsFunc(readMethNum, &readRet, nullptr, 0)) {
+                //            if (readRet.vt == VTYPE_PWSTR && readRet.wstrLen > 0) {
+                //                wchar_t* response = (wchar_t*)readRet.pwstrVal;
+                //                std::wcout << L"[Тестер] Получен ответ от ВК: " << response << L"\n";
+
+                //                // Освобождаем память, которую выделила ВК через менеджер памяти 1С
+                //                pConn->GetMemoryManager()->FreeMemory((void**)&readRet.pwstrVal);
+                //                break;
+                //            }
+                //        }
+                //        Sleep(100); // Ждем 100 мс перед следующей попыткой
+                //    }
+                //}
+
+                std::cout << "Нажмите Enter для завершения работы...\n";
+                std::cin.get();
+
+                pExtension->Done(); // Завершаем работу компоненты
             }
             else {
-                std::cout << "[Тестер] Ошибка: Метод CallAsFunc вернул false (сбой вызова).\n";
+                std::cout << "Ошибка: Метод Init вернул false.\n";
             }
-
-            std::cout << "Нажмите Enter для завершения работы...\n";
-            std::cin.get();
-
-            pExtension->Done(); // Завершаем работу компоненты
         }
-        else {
-            std::cout << "Ошибка: Метод Init вернул false.\n";
-        }
+        else
+            std::cout << "[Тестер] Память не выделена.\n";
 
         delete pConn;
     }

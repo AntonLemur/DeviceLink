@@ -3,10 +3,15 @@
 #include "AddInDefBase.h"
 #include "IMemoryManager.h"
 #include <string>
+#include <thread>
+#include <atomic>
+#include <mutex>
 
 // Список всех методов нашей компоненты (по индексам)
 enum Methods {
     eMethOpenPort = 0,
+    eMethWriteBytes,
+    eMethReadBytes,
     eMethLast // Хранитель общего количества методов
 };
 
@@ -17,6 +22,14 @@ private:
     IMemoryManager* m_pMemory;    // Указатель на менеджер памяти 1С
     // Новое: Дескриптор открытого COM-порта
     HANDLE         m_hCommPort;
+
+    // --- НОВОЕ: Многопоточность ---
+    std::thread       m_workerThread;    // Объект самого потока
+    std::atomic<bool> m_stopThread;      // Флаг для безопасной остановки
+    std::mutex        m_portMutex;       // Мьютекс для защиты COM-порта
+
+    // Функция, которая будет выполняться внутри потока
+    void PollingLoop();
 
 public:
     CDeviceDriver();

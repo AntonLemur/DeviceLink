@@ -40,5 +40,6 @@
     <None Include="exports.def">
       <Filter>Исходные файлы</Filter>
     </None>
+    <None Include="README.md" />
   </ItemGroup>
 </Project>

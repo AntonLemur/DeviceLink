@@ -1,11 +1,38 @@
-#include "pch.h"
+﻿#include "pch.h"
 #include "CDeviceDriver.h"
 #include <windows.h>
+#include <vector>
+#include <iomanip>
+#include <sstream>
 #include <iostream>
+
+// Вспомогательная функция для перевода HEX-строки в массив байт
+std::vector<unsigned char> HexToBytes(const std::wstring& hex) {
+    std::vector<unsigned char> bytes;
+    for (size_t i = 0; i < hex.length(); i += 2) {
+        std::wstring byteString = hex.substr(i, 2);
+        unsigned char byte = (unsigned char)wcstoul(byteString.c_str(), NULL, 16);
+        bytes.push_back(byte);
+    }
+    return bytes;
+}
+
+// Вспомогательная функция: перевод массива байт в HEX-строку
+std::wstring BytesToHex(const unsigned char* bytes, DWORD length) {
+    std::wstringstream wss;
+    for (DWORD i = 0; i < length; ++i) {
+        wss << std::setw(2) << std::setfill(L'0') << std::hex << (int)bytes[i];
+    }
+    std::wstring s = wss.str();
+    // Переводим в верхний регистр (опционально)
+    for (auto& c : s) c = towupper(c);
+    return s;
+}
 
 CDeviceDriver::CDeviceDriver() : m_pConnection(nullptr),
 m_pMemory(nullptr),
-m_hCommPort(INVALID_HANDLE_VALUE) // Инициализация
+m_hCommPort(INVALID_HANDLE_VALUE), // Инициализация
+m_stopThread(false) // Изначально поток не должен останавливаться
 {}
 CDeviceDriver::~CDeviceDriver() {}
 
@@ -19,10 +46,20 @@ bool CDeviceDriver::Init(void* pConnection)
 // Выгрузка. Вызывается перед уничтожением объекта
 void CDeviceDriver::Done()
 {
+    // 1. Сигнализируем потоку, что нужно завершить работу
+    m_stopThread = true;
+
+    // 2. Ждем, пока поток физически завершится
+    if (m_workerThread.joinable()) {
+        m_workerThread.join();
+    }
+
+    // 3. Теперь безопасно закрываем порт
     if (m_hCommPort != INVALID_HANDLE_VALUE) {
         CloseHandle(m_hCommPort);
         m_hCommPort = INVALID_HANDLE_VALUE;
     }
+
     m_pConnection = nullptr;
     m_pMemory = nullptr;
 }
@@ -35,7 +72,7 @@ long CDeviceDriver::GetInfo()
 bool CDeviceDriver::RegisterExtensionAs(wchar_t** wsExtensionName)
 {
     // Регистрируем имя, по которому 1С будет понимать этот класс
-    const wchar_t* name = L"CDeviceDriver";
+    const wchar_t* name = L"DeviceDriver";
     size_t size = (wcslen(name) + 1) * sizeof(wchar_t);
 
     // Память под имя ОБЯЗАТЕЛЬНО выделяем через менеджер памяти 1С!
@@ -49,28 +86,27 @@ bool CDeviceDriver::RegisterExtensionAs(wchar_t** wsExtensionName)
 // 1. Поиск метода по его имени (русскому или английскому)
 long CDeviceDriver::FindMethod(const wchar_t* wsMethodName)
 {
-    if (_wcsicmp(wsMethodName, L"ОткрытьПорт") == 0 || _wcsicmp(wsMethodName, L"OpenPort") == 0) {
-        return eMethOpenPort;
-    }
+    if (_wcsicmp(wsMethodName, L"ОткрытьПорт") == 0 || _wcsicmp(wsMethodName, L"OpenPort") == 0) return eMethOpenPort;
+    else if (_wcsicmp(wsMethodName, L"ЗаписатьБайты") == 0 || _wcsicmp(wsMethodName, L"WriteBytes") == 0) return eMethWriteBytes;
+    else if (_wcsicmp(wsMethodName, L"ПрочитатьБайты") == 0 || _wcsicmp(wsMethodName, L"ReadBytes") == 0) return eMethReadBytes;
     return -1; // Метод не найден
 }
 
 // 2. Возврат имени метода по его индексу (нужно для самой платформы 1С)
 const wchar_t* CDeviceDriver::GetMethodName(long lMethodNum, long lMethodAlias)
 {
-    if (lMethodNum == eMethOpenPort) {
-        // lMethodAlias: 0 - на русском, 1 - на английском
-        return (lMethodAlias == 0) ? L"ОткрытьПорт" : L"OpenPort";
-    }
+    if (lMethodNum == eMethOpenPort) return (lMethodAlias == 0) ? L"ОткрытьПорт" : L"OpenPort";
+    else if (lMethodNum == eMethWriteBytes) return (lMethodAlias == 0) ? L"ЗаписатьБайты" : L"WriteBytes";
+    else if (lMethodNum == eMethReadBytes) return (lMethodAlias == 0) ? L"ПрочитатьБайты" : L"ReadBytes";
     return nullptr;
 }
 
 // 3. Указываем, сколько параметров принимает метод
 long CDeviceDriver::GetNParams(const long lMethodNum)
 {
-    if (lMethodNum == eMethOpenPort) {
-        return 2; // Принимает 2 параметра: НомерПорта (строка) и Скорость (число)
-    }
+    if (lMethodNum == eMethOpenPort) return 2;
+    else if (lMethodNum == eMethWriteBytes) return 1; // Принимает HEX-строку команд
+    else if (lMethodNum == eMethReadBytes) return 0;
     return 0;
 }
 
@@ -80,6 +116,63 @@ bool ADDIN_API CDeviceDriver::GetParamDefValue(const long lMethodNum, const long
     // У нашего метода ОткрытьПорт(Порт, Скорость) нет значений по умолчанию (например, Порт = "COM1")
     // Поэтому для любых индексов возвращаем false. 1С поймет, что все параметры обязательные.
     return false;
+}
+
+void CDeviceDriver::PollingLoop()
+{
+    // Настраиваем локаль внутри потока для корректного вывода отладки
+    //std::wcout.imbue(std::locale("rus_rus.1251"));
+
+    unsigned char rxBuffer[256] = { 0 };
+
+    while (!m_stopThread)
+    {
+        DWORD bytesRead = 0;
+        HANDLE hPort = INVALID_HANDLE_VALUE;
+
+        // Защищаем обращение к дескриптору порта мьютексом
+        {
+            std::lock_guard<std::mutex> lock(m_portMutex);
+            hPort = m_hCommPort;
+        }
+
+        if (hPort != INVALID_HANDLE_VALUE)
+        {
+            // Читаем из порта. Если данных нет, WinAPI выйдет по таймауту (у нас настроено 50 мс)
+            if (ReadFile(hPort, rxBuffer, sizeof(rxBuffer), &bytesRead, NULL) && bytesRead > 0)
+            {
+                // Переводим байты в HEX-строку
+                std::wstring hexData = BytesToHex(rxBuffer, bytesRead);
+
+                // Выводим в консоль тестера для отладки
+                std::wcout << L"[Поток ВК] Получены данные из порта: " << hexData << L"\n";
+
+                // Передаем событие в 1С (или в наш тестер)
+                if (m_pConnection)
+                {
+                    // Выделяем память под параметры события через менеджер 1С
+                    wchar_t pSource[] = L"CCNetDriver";
+                    wchar_t pEvent[] = L"DataReceived";
+
+                    size_t dataSize = (hexData.length() + 1) * sizeof(wchar_t);
+                    wchar_t* pData = nullptr;
+
+                    if (m_pMemory && m_pMemory->AllocMemory((void**)&pData, dataSize)) {
+                        wcscpy_s(pData, hexData.length() + 1, hexData.c_str());
+
+                        // Генерируем Внешнее Событие!
+                        // ВАЖНО: Память под pData платформа 1С освободит САМА после обработки события!
+                        m_pConnection->ExternalEvent(pSource, pEvent, pData);
+                    }
+                }
+            }
+        }
+
+        // Небольшая пауза, чтобы не перегружать процессор (polling-интервал)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    std::wcout << L"[Поток ВК] Фоновый поток успешно остановлен.\n";
 }
 
 // Вызов метода как Процедуры (без возвращаемого значения, аналог встроенного языка 1С "Процедура ... КонецПроцедуры")
@@ -94,10 +187,7 @@ bool ADDIN_API CDeviceDriver::CallAsProc(const long lMethodNum, tVariant* paPara
 // 4. ТОЧКА ВХОДА: Вызов метода как функции
 bool ADDIN_API CDeviceDriver::CallAsFunc(const long lMethodNum, tVariant* pvarRetValue, tVariant* paParams, const long lSizeArray)
 {
-    // Перед выводом широких строк через wcout настраиваем локаль потока
-    //std::wcout.imbue(std::locale("rus_rus.1251"));
-    setlocale(LC_ALL, "Russian");
-
+    // Метод ОткрытьПорт
     if (lMethodNum == eMethOpenPort) {
         if (lSizeArray < 2) return false;
 
@@ -164,11 +254,98 @@ bool ADDIN_API CDeviceDriver::CallAsFunc(const long lMethodNum, tVariant* pvarRe
         // Вывод отладки в консоль тестера
         wprintf(L"[ВК] Открытие порта %s: %s\n", portName, success ? L"УСПЕХ" : L"ОШИБКА");
 
+        if (success) {
+            // Сбрасываем флаг остановки
+            m_stopThread = false;
+            // Запускаем фоновый поток, передавая указатель на текущий класс
+            m_workerThread = std::thread(&CDeviceDriver::PollingLoop, this);
+        }
+
         // Возвращаем результат типа Булево обратно в 1С / тестер
         pvarRetValue->vt = VTYPE_BOOL;
         pvarRetValue->bVal = success;
         return true;
     }
+    // Метод ЗаписатьБайты
+    else if (lMethodNum == eMethWriteBytes) {
+        if (lSizeArray < 1) return false;
+        if (m_hCommPort == INVALID_HANDLE_VALUE) {
+            wprintf(L"[ВК] Ошибка: Порт не открыт!\n");
+            pvarRetValue->vt = VTYPE_BOOL;
+            pvarRetValue->bVal = false;
+            return true;
+        }
+
+        // 1. Извлекаем HEX-строку из параметров 1С
+        wchar_t* hexData = (wchar_t*)paParams[0].pwstrVal;
+        std::wstring wsHex(hexData, paParams[0].wstrLen);
+
+        // 2. Конвертируем её в бинарный массив
+        std::vector<unsigned char> txBuffer = HexToBytes(wsHex);
+
+        // 3. Отправляем байты в COM-порт через WinAPI
+        std::lock_guard<std::mutex> lock(m_portMutex);
+        DWORD bytesWritten = 0;
+        bool writeSuccess = WriteFile(
+            m_hCommPort,           // Дескриптор нашего порта
+            txBuffer.data(),       // Указатель на массив байт
+            (DWORD)txBuffer.size(),// Сколько байт отправить
+            &bytesWritten,         // Сколько байт реально записалось
+            NULL
+        );
+
+        // Проверяем, что отправились ВСЕ байты
+        bool success = writeSuccess && (bytesWritten == txBuffer.size());
+
+        // 4. Возвращаем результат Истина/Ложь в 1С
+        pvarRetValue->vt = VTYPE_BOOL;
+        pvarRetValue->bVal = success;
+        return true;
+    }
+    // Метод ПрочитатьБайты 
+    else if (lMethodNum == eMethReadBytes) {
+        if (m_hCommPort == INVALID_HANDLE_VALUE) {
+            pvarRetValue->vt = VTYPE_EMPTY;
+            return false;
+        }
+
+        unsigned char rxBuffer[256] = { 0 };
+        DWORD bytesRead = 0;
+
+        // Читаем данные из порта (таймауты мы настроили при открытии)
+        // Если данных в порту нет, функция завершится по таймауту (через 50-100 мс)
+        ReadFile(m_hCommPort, rxBuffer, sizeof(rxBuffer), &bytesRead, NULL);
+
+        //wprintf(L"Прочитано : %hs\n", rxBuffer);
+
+        if (bytesRead > 0) {
+            // Переводим прочитанные байты в HEX-строку (например, L"02030600C282")
+            std::wstring hexResult = BytesToHex(rxBuffer, bytesRead);
+
+            // Выделяем память под строку ОБЯЗАТЕЛЬНО через менеджер памяти 1С!
+            unsigned long sizeInBytes = (hexResult.length() + 1) * sizeof(wchar_t);
+            wchar_t* pPlatformStr = nullptr;
+
+            if (m_pMemory && m_pMemory->AllocMemory((void**)&pPlatformStr, sizeInBytes)) {
+
+                //wcscpy_s(pPlatformStr, hexResult.length() + 1, hexResult.c_str());
+
+                // Возвращаем строку в 1С / Тестер
+                pvarRetValue->vt = VTYPE_PWSTR;
+                pvarRetValue->pwstrVal = pPlatformStr;
+                pvarRetValue->wstrLen = (uint32_t)hexResult.length();
+            }
+        }
+        else {
+            // Если ничего не прочитали, возвращаем пустую строку
+            pvarRetValue->vt = VTYPE_PWSTR;
+            pvarRetValue->pwstrVal = nullptr;
+            pvarRetValue->wstrLen = 0;
+        }
+
+        return true;
+    }
+
     return false;
 }
 
