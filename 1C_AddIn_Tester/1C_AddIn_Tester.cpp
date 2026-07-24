@@ -1,5 +1,6 @@
 ﻿// 1C_AddIn_Tester.cpp : Этот файл содержит функцию "main". Здесь начинается и заканчивается выполнение программы.
 //
+#define ADDIN_API __stdcall  // Важно! Принудительно говорим тестеру, что методы ВК будут __stdcall
 
 #include <iostream>
 #include <windows.h>
@@ -88,9 +89,9 @@ int main()
 
     IComponentBase* pExtension = nullptr;
     // Запрашиваем создание объекта компоненты
-    long res = GetClassObject(L"CDeviceDriver", &pExtension);
+    long res = GetClassObject(L"DeviceLink", &pExtension);
 
-    if (res == 0 && pExtension) {
+    if (res != 0 && pExtension) {
         std::cout << "Компонента успешно создана в памяти.\n";
 
         MockConnection* pConn = new MockConnection();

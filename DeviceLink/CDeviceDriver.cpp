@@ -6,6 +6,28 @@
 #include <sstream>
 #include <iostream>
 
+//uint32_t convToShortWchar(WCHAR_T** Dest, const wchar_t* Source, uint32_t len = 0)
+//{
+//    if (!len)
+//        len = ::wcslen(Source) + 1;
+//
+//    if (!*Dest)
+//        *Dest = new WCHAR_T[len];
+//
+//    WCHAR_T* tmpShort = *Dest;
+//    wchar_t* tmpWChar = (wchar_t*)Source;
+//    uint32_t res = 0;
+//
+//    ::memset(*Dest, 0, len * sizeof(WCHAR_T));
+//    do
+//    {
+//        *tmpShort++ = (WCHAR_T)*tmpWChar++;
+//        ++res;
+//    } while (len-- && *tmpWChar);
+//
+//    return res;
+//}
+
 // Вспомогательная функция для перевода HEX-строки в массив байт
 std::vector<unsigned char> HexToBytes(const std::wstring& hex) {
     std::vector<unsigned char> bytes;
@@ -39,7 +61,13 @@ CDeviceDriver::~CDeviceDriver() {}
 // 1. Метод Init теперь просто сохраняет указатель на подключение к 1С
 bool CDeviceDriver::Init(void* pConnection)
 {
-    m_pConnection = (IAddInDefBase*)pConnection;
+    m_pConnection = static_cast<IAddInDefBase*>(pConnection);
+
+    if (m_pConnection) {
+        m_pConnection->SetEventBufferDepth(100);
+        //::MessageBoxW(NULL, L"ВК: Буфер событий 1С настроен на 100 элементов!", L"Отладка Native API", MB_OK);
+    }
+
     return m_pConnection != nullptr;
 }
 
@@ -69,17 +97,30 @@ long CDeviceDriver::GetInfo()
     return 2000;
 }
 
-bool CDeviceDriver::RegisterExtensionAs(wchar_t** wsExtensionName)
+bool ADDIN_API CDeviceDriver::RegisterExtensionAs(WCHAR_T** wsExtensionName)
 {
-    // Регистрируем имя, по которому 1С будет понимать этот класс
-    const wchar_t* name = L"DeviceDriver";
-    size_t size = (wcslen(name) + 1) * sizeof(wchar_t);
+    // Отладочное окно для проверки шага
+    //::MessageBoxW(NULL, L"Шаг 6: 1С зашла в RegisterExtensionAs()", L"Отладка ВК", MB_OK);
 
-    // Память под имя ОБЯЗАТЕЛЬНО выделяем через менеджер памяти 1С!
-    if (m_pMemory && m_pMemory->AllocMemory((void**)wsExtensionName, size)) {
-        wcscpy_s(*wsExtensionName, wcslen(name) + 1, name);
-        return true;
+    const WCHAR_T* wsName = (const WCHAR_T*)L"DeviceLink";
+    int iActualSize = static_cast<int>(wcslen((const wchar_t*)wsName) + 1);
+
+    // Используем указатель на память, сохраненный в setMemManager
+    if (m_pMemory)
+    {
+        // В x64 размер выделяемой памяти должен быть строго в байтах: количество символов * sizeof(WCHAR_T)
+        if (m_pMemory->AllocMemory((void**)wsExtensionName, iActualSize * sizeof(WCHAR_T)))
+        {
+            // Копируем память через безопасный memcpy
+            memcpy(*wsExtensionName, wsName, iActualSize * sizeof(WCHAR_T));
+            //::convToShortWchar(wsExtensionName, wsName, iActualSize);
+
+            //::MessageBoxW(NULL, L"Шаг 6.1: Имя класса успешно зарегистрировано в памяти 1С!", L"Отладка ВК", MB_OK);
+            return true;
+        }
     }
+
+    ::MessageBoxW(NULL, L"Ошибка Шага 6: Менеджер памяти пуст или AllocMemory вернул false!", L"Отладка ВК", MB_OK | MB_ICONERROR);
     return false;
 }
 
@@ -93,11 +134,35 @@ long CDeviceDriver::FindMethod(const wchar_t* wsMethodName)
 }
 
 // 2. Возврат имени метода по его индексу (нужно для самой платформы 1С)
-const wchar_t* CDeviceDriver::GetMethodName(long lMethodNum, long lMethodAlias)
+const WCHAR_T* CDeviceDriver::GetMethodName(long lMethodNum, long lMethodAlias)
 {
-    if (lMethodNum == eMethOpenPort) return (lMethodAlias == 0) ? L"ОткрытьПорт" : L"OpenPort";
-    else if (lMethodNum == eMethWriteBytes) return (lMethodAlias == 0) ? L"ЗаписатьБайты" : L"WriteBytes";
-    else if (lMethodNum == eMethReadBytes) return (lMethodAlias == 0) ? L"ПрочитатьБайты" : L"ReadBytes";
+    const wchar_t* wsCurrentName = nullptr;
+
+    // 1. Сначала просто выбираем нужную константную строку
+    if (lMethodNum == eMethOpenPort)
+        wsCurrentName = (lMethodAlias == 0) ? L"OpenPort": L"ОткрытьПорт";
+    else if (lMethodNum == eMethWriteBytes)
+        wsCurrentName = (lMethodAlias == 0) ? L"WriteBytes": L"ЗаписатьБайты";
+    else if (lMethodNum == eMethReadBytes)
+        wsCurrentName = (lMethodAlias == 0) ? L"ReadBytes": L"ПрочитатьБайты";
+
+    if (!wsCurrentName) return nullptr;
+
+    // 2. Считаем размер в байтах, включая завершающий нуль (\0)
+    size_t iActualSize = (wcslen(wsCurrentName) + 1) * sizeof(WCHAR_T);
+    WCHAR_T* wsMethodName = nullptr;
+
+    // 3. Выделяем память СТРОГО через менеджер памяти 1С
+    if (m_pMemory)
+    {
+        if (m_pMemory->AllocMemory((void**)&wsMethodName, iActualSize))
+        {
+            // 4. Копируем константу в выделенный для 1С буфер
+            memcpy(wsMethodName, wsCurrentName, iActualSize);
+            return wsMethodName;
+        }
+    }
+
     return nullptr;
 }
 
@@ -351,28 +416,75 @@ bool ADDIN_API CDeviceDriver::CallAsFunc(const long lMethodNum, tVariant* pvarRe
 
 // --- Глобальные функции экспорта DLL ---
 
-extern "C" long __cdecl GetClassObject(const wchar_t* clsName, IComponentBase** pInterface)
+#include <windows.h>
+
+// Глобальная переменная с именем класса (ВАЖНО: должна быть статическим массивом)
+static const WCHAR_T* g_ExtensionClassName = (WCHAR_T*)L"DeviceLink";
+
+extern "C" long __cdecl GetClassObject(const WCHAR_T* clsName, IComponentBase** pInterface)
 {
-    if (!*pInterface) {
-        *pInterface = (IComponentBase*)(new CDeviceDriver());
-        return 0; // 0 = S_OK в терминологии 1С
+    // Отладочное окно №1: вошли в функцию
+    //::MessageBoxW(NULL, L"Шаг 1: Вошли в GetClassObject", L"Отладка ВК", MB_OK | MB_ICONINFORMATION);
+
+    if (!pInterface) {
+        ::MessageBoxW(NULL, L"Ошибка: pInterface равен NULL", L"Отладка ВК", MB_OK | MB_ICONERROR);
+        return 0;
     }
-    return -1;
+
+    if (!*pInterface) {
+        CDeviceDriver* pClass = new CDeviceDriver();
+        *pInterface = static_cast<IComponentBase*>(pClass);
+
+        // Отладочное окно №2: объект успешно создан в куче
+        //wchar_t buf[64];
+        //swprintf_s(buf, L"Шаг 2: Создан CDeviceDriver. Адрес: %ld", (long)*pInterface);
+        //::MessageBoxW(NULL, buf, L"Отладка ВК", MB_OK | MB_ICONINFORMATION);
+
+        return (long)*pInterface;
+    }
+
+    ::MessageBoxW(NULL, L"Шаг 2.1: *pInterface уже был заполнен", L"Отладка ВК", MB_OK | MB_ICONWARNING);
+    return 0;
 }
 
 extern "C" long __cdecl DestroyObject(IComponentBase** pInterface)
 {
-    if (*pInterface) {
-        delete* pInterface;
-        *pInterface = nullptr;
-        return 0;
-    }
-    return -1;
+    //::MessageBoxW(NULL, L"Вызван DestroyObject", L"Отладка ВК", MB_OK | MB_ICONINFORMATION);
+    if (!pInterface || !*pInterface) return -1;
+
+    delete (CDeviceDriver*)(*pInterface);
+    *pInterface = nullptr;
+    return 0;
+}
+
+extern "C" const WCHAR_T* __cdecl GetClassNames()
+{
+    // Отладочное окно №3: 1С запрашивает имена классов
+    //::MessageBoxW(NULL, L"Шаг 3: 1С вызвала GetClassNames()", L"Отладка ВК", MB_OK | MB_ICONINFORMATION);
+
+    return g_ExtensionClassName;
 }
 
 extern "C" AppCapabilities __cdecl SetPlatformCapabilities(const AppCapabilities capabilities)
 {
-    // Просто возвращаем переданные возможности платформы, 
-    // подтверждая, что компонента готова с ними работать.
+    //::MessageBoxW(NULL, L"Шаг 4: 1С вызвала SetPlatformCapabilities()", L"Отладка ВК", MB_OK | MB_ICONINFORMATION);
     return capabilities;
 }
+
+// Для совместимости с Тонким клиентом последних версий
+//extern "C" AppCapabilities __cdecl SetPlatformCapabilities(const AppCapabilities capabilities)
+//{
+//    return capabilities;
+//}
+
+void ADDIN_API CDeviceDriver::SetLocale(const WCHAR_T* loc) {}
+
+//WCHAR_T* CDeviceDriver::W(const char16_t* str) const
+//{
+//    WCHAR_T* res = NULL;
+//    size_t length = std::char_traits<char16_t>::length(str) + 1;
+//    unsigned long size = length * sizeof(WCHAR_T);
+//    if (!AllocMemory((void**)&res, size)) throw std::bad_alloc();
+//    memcpy(res, str, size);
+//    return res;
+//}

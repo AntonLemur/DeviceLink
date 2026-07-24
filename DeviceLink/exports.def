@@ -1,5 +1,6 @@
 LIBRARY "DeviceLink"
 EXPORTS
-    GetClassObject     @1
-    DestroyObject      @2
-    SetPlatformCapabilities @3
+    GetClassObject = GetClassObject   @1
+    DestroyObject  = DestroyObject    @2
+    GetClassNames  = GetClassNames    @3
+    SetPlatformCapabilities = SetPlatformCapabilities @4

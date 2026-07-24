@@ -1,9 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <bundle xmlns="http://1c.ru">
-	<!-- Регистрируем нашу компоненту по имени DeviceLink -->
-	<component id="DeviceLink" type="Native" os="Windows" arch="x86_64" path="DeviceLink64.dll"/>
-	<!-- 
-    Если у вас будет 32-битная версия, её можно прописать параллельно:
     <component id="DeviceLink" type="Native" os="Windows" arch="i386" path="DeviceLink32.dll"/>
-    -->
 </bundle>
