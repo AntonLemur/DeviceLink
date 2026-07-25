@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <bundle xmlns="http://1c.ru">
-    <component id="DeviceLink" type="Native" os="Windows" arch="i386" path="DeviceLink32.dll"/>
+    <component id="DeviceLink" type="Native" os="Windows" arch="x86_64" path="DeviceLink64.dll"/>
 </bundle>
